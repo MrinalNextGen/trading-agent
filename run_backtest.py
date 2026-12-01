@@ -13,12 +13,13 @@ import sys
 
 from trading_agent.backtest import overview_table, run_backtest, whole_number_table
 from trading_agent.excel_report import default_report_name, write_excel
-from trading_agent.settings import REPORTS_DIR, BacktestConfig
+from trading_agent.settings import REPORTS_DIR, BacktestConfig, safe_console
 from trading_agent.strategies import STRATEGIES
 from trading_agent.universe import CATEGORIES
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--strategy", choices=["dma", "car", "both"], default="dma")
     p.add_argument("--start-year", type=int, help="first year of the test (default: BACKTEST_START_YEAR in .env)")

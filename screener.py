@@ -16,17 +16,18 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 from trading_agent.screener import (ScreenParams, load_nse_sessions, load_yahoo_sessions, screen,
                                     write_excel)
-from trading_agent.settings import REPORTS_DIR
+from trading_agent.settings import REPORTS_DIR, safe_console
 from trading_agent.upstox import nse_symbol
 from trading_agent.universe import CATEGORIES
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--days", type=int, help="trading days to look back (default 20)")
     ap.add_argument("--min-range", type=float, help="₹ the day's High − Low must exceed (default 30)")
@@ -82,9 +83,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n~ {len(near)} near misses (range rule on {p.required_days - p.near_miss}–{p.required_days - 1} "
               f"of {p.days} days): " + ", ".join(f"{s} ({int(d)})" for s, d in zip(near["Symbol"], near["Days Range > ₹"])))
 
-    out = Path(a.out) if a.out else REPORTS_DIR / f"Screener_{date.today():%Y-%m-%d}.xlsx"
+    out = Path(a.out) if a.out else REPORTS_DIR / f"Screener_{datetime.now():%Y-%m-%d_%H%M}.xlsx"
     source = "NSE bhavcopy" if a.source == "nse" else "Yahoo Finance"
-    print("\nExcel:", write_excel(res, rng, vol, p, first, last, source, out))
+    try:
+        saved = write_excel(res, rng, vol, p, first, last, source, out)
+    except PermissionError:  # Windows: the file is open in Excel
+        saved = write_excel(res, rng, vol, p, first, last, source,
+                            out.with_name(f"{out.stem}_{datetime.now():%H%M%S}{out.suffix}"))
+        print(f"\n{out.name} is open in another program, so a new file was written instead.")
+    print("\nExcel:", saved)
     return 0
 
 

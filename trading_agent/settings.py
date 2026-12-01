@@ -19,6 +19,24 @@ def load_env() -> None:
     load_dotenv(ENV_PATH, override=True)
 
 
+def atomic_write(path: Path, data: bytes) -> None:
+    """Write via a temp file + rename, so an interrupted run never leaves an empty/half file behind."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def safe_console() -> None:
+    """Never crash on ₹ / ✓ when Windows output is redirected or uses an old code page."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
 def env_float(name: str, default: float) -> float:
     raw = os.getenv(name, "").strip()
     try:

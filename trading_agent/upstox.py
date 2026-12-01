@@ -21,7 +21,7 @@ import pandas as pd
 import requests
 from dotenv import set_key
 
-from .settings import CACHE_DIR, ENV_PATH, env_str, load_env
+from .settings import CACHE_DIR, ENV_PATH, atomic_write, env_str, load_env
 from .universe import yahoo_symbol
 
 LOGIN_URL = "https://api.upstox.com/v2/login/authorization/dialog"
@@ -99,12 +99,19 @@ def load_instruments(max_age_hours: float = 20) -> pd.DataFrame:
     """NSE equity list with the ISIN-based keys Upstox needs (e.g. NSE_EQ|INE002A01018)."""
     CACHE_DIR.mkdir(exist_ok=True)
     path = CACHE_DIR / "upstox_NSE.json.gz"
-    if not path.exists() or time.time() - path.stat().st_mtime > max_age_hours * 3600:
-        resp = requests.get(INSTRUMENTS_URL, timeout=60)
-        resp.raise_for_status()
-        path.write_bytes(resp.content)
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        df = pd.read_json(io.StringIO(fh.read()))
+    for attempt in range(2):
+        if attempt or not path.exists() or time.time() - path.stat().st_mtime > max_age_hours * 3600:
+            resp = requests.get(INSTRUMENTS_URL, timeout=60)
+            resp.raise_for_status()
+            atomic_write(path, resp.content)
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                df = pd.read_json(io.StringIO(fh.read()))
+            break
+        except (OSError, EOFError, ValueError):  # broken download from an interrupted run
+            path.unlink(missing_ok=True)
+            if attempt:
+                raise
     df = df[df["segment"] == "NSE_EQ"]
     return df[["trading_symbol", "instrument_key", "name"]].drop_duplicates("trading_symbol")
 

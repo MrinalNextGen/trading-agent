@@ -8,7 +8,7 @@ from typing import Callable, Iterable
 import pandas as pd
 import yfinance as yf
 
-from .settings import CACHE_DIR
+from .settings import CACHE_DIR, atomic_write
 from .universe import yahoo_symbol
 
 FIELDS = ["Open", "High", "Low", "Close"]
@@ -96,7 +96,7 @@ def load_prices(tickers: Iterable[str], refresh: bool = False, max_age_hours: fl
             progress(i / max(len(to_fetch), 1), f"Downloading prices {i + 1}-{i + len(batch)} of {len(to_fetch)}…")
         for t, df in _download_batch(batch).items():
             if df is not None:
-                df.to_csv(_cache_path(t))
+                atomic_write(_cache_path(t), df.to_csv().encode("utf-8"))
                 prices[t] = df
             else:
                 stale = _read_cache(t)  # keep yesterday's data rather than nothing

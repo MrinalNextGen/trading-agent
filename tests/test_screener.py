@@ -50,7 +50,7 @@ SAMPLE = ("SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE,
 
 class Resp:
     def __init__(self, code, text):
-        self.status_code, self.text = code, text
+        self.status_code, self.text, self.content = code, text, text.encode()
 
 
 def test_bhavcopy_parsing_and_holiday_detection(tmp_path, monkeypatch):
@@ -70,6 +70,25 @@ def test_bhavcopy_parsing_and_holiday_detection(tmp_path, monkeypatch):
     assert screener.fetch_bhavcopy(date(2026, 11, 24)) is None  # wrong date inside -> holiday
     assert (tmp_path / "sec_bhavdata_full_24112026.csv").read_text() == screener.HOLIDAY
     assert screener.fetch_bhavcopy(date(2026, 11, 25)) is None  # 404
+
+
+@pytest.mark.parametrize("leftover", ["", "SYMBOL, SERIES, DA", "<html>Access denied</html>"])
+def test_empty_or_broken_cache_file_is_downloaded_again(tmp_path, monkeypatch, leftover):
+    """Reproduces the Windows crash: an interrupted run left an empty 12 Nov file in the cache."""
+    monkeypatch.setattr(screener, "BHAV_DIR", tmp_path)
+    (tmp_path / "sec_bhavdata_full_12112026.csv").write_text(leftover)
+    calls = []
+
+    def fake_get(url, headers, timeout):
+        calls.append(url)
+        return Resp(200, SAMPLE.format(d="12-Nov-2026"))
+
+    monkeypatch.setattr(screener.requests, "get", fake_get)
+    df = screener.fetch_bhavcopy(date(2026, 11, 12))
+    assert len(calls) == 1 and list(df["Symbol"]) == ["ABC"]
+    assert (tmp_path / "sec_bhavdata_full_12112026.csv").read_text().startswith("SYMBOL")
+    assert not list(tmp_path.glob("*.tmp"))
+    assert screener.fetch_bhavcopy(date(2026, 11, 12)) is not None and len(calls) == 1  # now served from cache
 
 
 def test_defaults_match_the_request():

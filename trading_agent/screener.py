@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from .settings import CACHE_DIR, env_float, load_env
+from .settings import CACHE_DIR, atomic_write, env_float, load_env
 
 BHAV_URL = "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:%d%m%Y}.csv"
 BHAV_DIR = CACHE_DIR / "bhavcopy"
@@ -77,26 +77,42 @@ def _parse_bhavcopy(text: str) -> pd.DataFrame:
 def _for_day(df: pd.DataFrame, day: date, path: Path) -> pd.DataFrame | None:
     """On holidays NSE serves the previous session's file under the holiday's name — reject it."""
     if len(df) and (df["Date"].dt.date != day).all():
-        path.write_text(HOLIDAY)
+        atomic_write(path, HOLIDAY.encode())
         return None
     return df[df["Date"].dt.date == day]
+
+
+def _cached(path: Path, day: date) -> tuple[bool, pd.DataFrame | None]:
+    """(found, data). An empty or broken cache file (e.g. from an interrupted run) is deleted."""
+    if not path.exists():
+        return False, None
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    if text.startswith(HOLIDAY):
+        return True, None
+    if text.lstrip().startswith("SYMBOL"):
+        try:
+            return True, _for_day(_parse_bhavcopy(text), day, path)
+        except (pd.errors.EmptyDataError, pd.errors.ParserError, KeyError, ValueError):
+            pass
+    path.unlink(missing_ok=True)
+    return False, None
 
 
 def fetch_bhavcopy(day: date, session: requests.Session | None = None) -> pd.DataFrame | None:
     """One trading day for every NSE stock, or None for holidays / not yet published."""
     BHAV_DIR.mkdir(parents=True, exist_ok=True)
     path = BHAV_DIR / f"sec_bhavdata_full_{day:%d%m%Y}.csv"
-    if path.exists():
-        text = path.read_text()
-        return None if text.startswith(HOLIDAY) else _for_day(_parse_bhavcopy(text), day, path)
+    found, df = _cached(path, day)
+    if found:
+        return df
     http = session or requests
     resp = http.get(BHAV_URL.format(d=day), headers=HEADERS, timeout=30)
-    if resp.status_code == 200 and resp.text.lstrip().startswith("SYMBOL"):
-        path.write_text(resp.text)
-        return _for_day(_parse_bhavcopy(resp.text), day, path)
+    if resp.status_code == 200 and resp.content.lstrip().startswith(b"SYMBOL"):
+        atomic_write(path, resp.content)
+        return _for_day(_parse_bhavcopy(resp.content.decode("utf-8", errors="replace")), day, path)
     if resp.status_code == 404:
         if day < date.today() - timedelta(days=3):  # old date with no file = market holiday
-            path.write_text(HOLIDAY)
+            atomic_write(path, HOLIDAY.encode())
         return None
     raise RuntimeError(f"NSE replied {resp.status_code} for {day:%d %b %Y}")
 
