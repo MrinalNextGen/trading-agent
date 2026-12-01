@@ -66,6 +66,25 @@ The Excel report lands in `reports/`. Sheets: **Summary**, **All Targets**, and 
 account value, year × target heat-map) and **Trades** (every trade coloured by result, per-stock
 summary, hits per stock per target).
 
+## 4. Stock screener (separate script)
+
+Finds shares that **move more than ₹30 between the day's high and low on each of the last 20
+trading days**, **cost no more than ₹2,500**, and have **good volume** (average ≥ 1,00,000 shares a
+day over those 20 days, traded every day). It scans all ~2,800 NSE stocks from NSE's official daily
+bhavcopy files (no login needed; cached in `data_cache/bhavcopy/`).
+
+```bash
+python screener.py                              # every NSE stock, default rules
+python screener.py --min-days 18                # "around" 20 days: range rule on 18 of 20 days
+python screener.py --min-range 40 --max-price 2000 --min-avg-volume 500000
+python screener.py --universe "Nifty 50" "Nifty Next 50"
+```
+
+It prints the list and writes `reports/Screener_<date>.xlsx`: **Passed**, **Near misses** (missed the
+range rule by 1–3 days), **Daily High-Low** (every day's range, green above ₹30 / red below),
+**Daily Volume** and **All scanned** (every stock with each rule's result). Defaults live in `.env`
+(`SCREENER_*`).
+
 ## How the test works (read before trusting numbers)
 
 - Signals use daily closes (Yahoo Finance, split/dividend adjusted) and are acted on at that close,
@@ -85,6 +104,7 @@ summary, hits per stock per target).
 ```
 app.py                     Streamlit app (Backtest + Live market pages)
 run_backtest.py            command-line backtest → Excel
+screener.py                daily-range / price / volume stock screener → Excel
 trading_agent/
   strategies.py            DMA + CAR signals (same rules as hello.ipynb)
   engine.py                portfolio simulator (chunks, whole shares, charges)
@@ -95,6 +115,7 @@ trading_agent/
   upstox.py                Upstox login link, token, quotes, instrument list
   gsheets.py               Google Sheets push (web-app link or service account)
   universe.py              stock lists + symbol renames
+  screener.py              screener rules + NSE bhavcopy download
 apps_script/LivePush.gs    Google Sheets web-app receiver (no service account needed)
 tests/                     python -m pytest -q
 hello*.ipynb               original notebooks (keys now read from .env)
