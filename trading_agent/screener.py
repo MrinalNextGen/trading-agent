@@ -168,6 +168,38 @@ def load_yahoo_sessions(symbols: list[str], n: int) -> pd.DataFrame:
     return df.sort_values(["Symbol", "Date"])
 
 
+def load_upstox_live(symbols: list[str]) -> pd.DataFrame:
+    """Today's live LTP / high / low / volume from Upstox for NSE symbols (needs today's login token)."""
+    from . import upstox
+
+    token = upstox.credentials()["access_token"]
+    if not upstox.token_is_valid(token):
+        raise upstox.UpstoxError("No valid Upstox token for today — run:  python check_setup.py --login")
+    inst = upstox.load_instruments()
+    lookup = dict(zip(inst["trading_symbol"], inst["instrument_key"]))
+    keys = {s: lookup[s] for s in symbols if s in lookup}
+    q = upstox.fetch_quotes(token, keys)
+    return pd.DataFrame({"Symbol": q["Ticker"], "Live LTP": q["LTP"],
+                         "Today Range (₹)": q["Day High"] - q["Day Low"], "Today Volume": q["Volume"]})
+
+
+def add_live(res: pd.DataFrame, live: pd.DataFrame, p: ScreenParams) -> pd.DataFrame:
+    """Put today's live numbers next to the 20-day result. The price rule then uses the live price;
+    the 20-day range rule keeps using completed days (today's range is still growing)."""
+    out = res.drop(columns=[c for c in live.columns if c != "Symbol" and c in res.columns]).merge(
+        live, on="Symbol", how="left")
+    have = out["Live LTP"].notna()
+    out.loc[have, "Price OK"] = out.loc[have, "Live LTP"] <= p.max_price
+    out["PASS"] = out["Range OK"] & out["Price OK"] & out["Volume OK"]
+    out["Near Miss"] = out["Near Miss"] & out["Price OK"] & ~out["PASS"]
+    out[f"Today > ₹{p.min_range:g}"] = np.where(out["Today Range (₹)"] > p.min_range, "yes",
+                                                np.where(out["Today Range (₹)"].notna(), "not yet", ""))
+    out.loc[have & ~out["Price OK"] & out["Range OK"] & out["Volume OK"], "Result"] = (
+        "live price ₹" + out["Live LTP"].round(0).astype("Int64").astype(str) + f" > ₹{p.max_price:,.0f}")
+    return out.sort_values(["PASS", "Near Miss", "Avg Range (₹)"], ascending=[False, False, False]).reset_index(
+        drop=True)
+
+
 # ───────────────────────────── screening ─────────────────────────────
 
 def screen(daily: pd.DataFrame, p: ScreenParams) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -238,6 +270,9 @@ def write_excel(res: pd.DataFrame, rng: pd.DataFrame, vol: pd.DataFrame, p: Scre
     path.parent.mkdir(parents=True, exist_ok=True)
     passed = res[res["PASS"]]
     near = res[res["Near Miss"]]
+    live_cols = [c for c in ("Live LTP", "Today Range (₹)", "Today Volume", f"Today > ₹{p.min_range:g}")
+                 if c in res.columns]
+    show = SHOW_COLS[:-1] + live_cols + ["Result"]
     with pd.ExcelWriter(path, engine="xlsxwriter") as xw:
         wb = xw.book
         title = wb.add_format({"bold": True, "font_size": 15})
@@ -252,22 +287,26 @@ def write_excel(res: pd.DataFrame, rng: pd.DataFrame, vol: pd.DataFrame, p: Scre
         bad = wb.add_format({"bg_color": "#FFC7CE"})
         fmts = {"Close": money, "Avg Range (₹)": money, "Min Range (₹)": money, "Max Range (₹)": money,
                 "Avg Range %": pct, "Avg Volume": whole, "Last Volume": whole, "Volume vs Avg": ratio,
-                "Avg Turnover (₹ Cr)": money, "Avg Delivery %": pct, "Change %": pct, "Days Range > ₹": whole}
+                "Avg Turnover (₹ Cr)": money, "Avg Delivery %": pct, "Change %": pct, "Days Range > ₹": whole,
+                "Live LTP": money, "Today Range (₹)": money, "Today Volume": whole}
         rule = (f"High − Low > ₹{p.min_range:g} on {p.required_days} of the last {p.days} trading days · "
-                f"close ≤ ₹{p.max_price:,.0f} · average volume ≥ {p.min_avg_volume:,.0f} shares (and traded every day)")
+                f"{'live price' if live_cols else 'close'} ≤ ₹{p.max_price:,.0f} · average volume ≥ "
+                f"{p.min_avg_volume:,.0f} shares (and traded every day)"
+                + (" · Live columns = Upstox right now (today's range is still growing during market hours)"
+                   if live_cols else ""))
 
         def table(sheet: str, df: pd.DataFrame, heading: str):
             ws = wb.add_worksheet(sheet)
             ws.write(0, 0, heading, title)
             ws.write(1, 0, rule, sub)
             ws.write(2, 0, f"{first:%d %b %Y} → {last:%d %b %Y} · source: {source} · {len(df)} stocks", sub)
-            cols = [c if c != "Days Range > ₹" else f"Days Range > ₹{p.min_range:g}" for c in SHOW_COLS]
+            cols = [c if c != "Days Range > ₹" else f"Days Range > ₹{p.min_range:g}" for c in show]
             ws.set_row(4, 32)
             for j, c in enumerate(cols):
                 ws.write(4, j, c, head)
-            for i, row in enumerate(df[SHOW_COLS].itertuples(index=False), start=5):
+            for i, row in enumerate(df[show].itertuples(index=False), start=5):
                 for j, v in enumerate(row):
-                    f = fmts.get(SHOW_COLS[j])
+                    f = fmts.get(show[j])
                     if isinstance(v, (float, np.floating)) and (np.isnan(v) or np.isinf(v)):
                         ws.write_blank(i, j, None)
                     elif isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool):
@@ -315,7 +354,7 @@ def write_excel(res: pd.DataFrame, rng: pd.DataFrame, vol: pd.DataFrame, p: Scre
         grid("Daily Volume", vol.loc[[s for s in picked if s in vol.index]],
              "Daily volume for the passed and near-miss stocks", whole, False)
 
-        allc = res[SHOW_COLS + ["Range OK", "Price OK", "Volume OK"]]
+        allc = res[show + ["Range OK", "Price OK", "Volume OK"]]
         allc.to_excel(xw, sheet_name="All scanned", index=False)
         ws = xw.sheets["All scanned"]
         ws.autofilter(0, 0, len(allc), len(allc.columns) - 1)

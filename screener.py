@@ -11,6 +11,10 @@ Examples
   python screener.py --min-range 40 --max-price 2000 --min-avg-volume 500000
   python screener.py --universe "Nifty 50" "Nifty Next 50"
   python screener.py --source yahoo --universe "My Portfolio"
+  python screener.py --live                           # + today's live price/range/volume from Upstox
+
+The 20-day rule uses completed trading days from NSE's end-of-day files (no login needed).
+--live adds Upstox's live numbers for today (log in first: python check_setup.py --login).
 """
 from __future__ import annotations
 
@@ -19,8 +23,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from trading_agent.screener import (ScreenParams, load_nse_sessions, load_yahoo_sessions, screen,
-                                    write_excel)
+from trading_agent.screener import (ScreenParams, add_live, load_nse_sessions, load_upstox_live,
+                                    load_yahoo_sessions, screen, write_excel)
 from trading_agent.settings import REPORTS_DIR, safe_console
 from trading_agent.upstox import nse_symbol
 from trading_agent.universe import CATEGORIES
@@ -38,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"'nse' = every NSE stock (default), or list names: {', '.join(CATEGORIES)}")
     ap.add_argument("--source", choices=["nse", "yahoo"], default="nse",
                     help="nse = official NSE bhavcopy (default), yahoo = Yahoo Finance")
+    ap.add_argument("--live", action="store_true",
+                    help="add today's live price/high-low/volume from Upstox (needs today's login token)")
     ap.add_argument("--out", help="Excel file to write (default: reports/Screener_<date>.xlsx)")
     a = ap.parse_args(argv)
 
@@ -67,6 +73,15 @@ def main(argv: list[str] | None = None) -> int:
         daily = load_yahoo_sessions(symbols, p.days)
 
     res, rng, vol = screen(daily, p)
+    if a.live:
+        wanted = res.loc[(res["Range OK"] & res["Volume OK"]) | res["Near Miss"], "Symbol"].tolist()
+        try:
+            live = load_upstox_live(wanted)
+            res = add_live(res, live, p)
+            print(f"Live: Upstox prices for {live['Live LTP'].notna().sum()} candidate stocks at "
+                  f"{datetime.now():%H:%M} (price rule now uses the live price)")
+        except Exception as e:
+            print(f"Live data skipped — {e}")
     sessions = sorted(daily["Date"].unique())[-p.days:]
     first, last = sessions[0], sessions[-1]
     passed, near = res[res["PASS"]], res[res["Near Miss"]]
@@ -74,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nWindow: {first:%d %b %Y} → {last:%d %b %Y} ({len(sessions)} sessions) · scanned {len(res)} stocks")
     if len(passed):
         cols = ["Symbol", "Close", "Avg Range (₹)", "Min Range (₹)", "Avg Range %", "Avg Volume", "Avg Turnover (₹ Cr)"]
+        cols += [c for c in ("Live LTP", "Today Range (₹)") if c in passed.columns]
         print(f"\n✅ {len(passed)} stocks pass all three rules:\n")
         print(passed[cols].round(2).to_string(index=False))
         print("\nSymbols:", ", ".join(passed["Symbol"]))

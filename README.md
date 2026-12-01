@@ -23,6 +23,19 @@ cp .env.example .env                                     # then open .env and fi
 `.env` holds your Upstox key/secret, the daily access token, Google Sheet settings and the
 backtest defaults. It is in `.gitignore`, so it never goes to GitHub.
 
+Check everything (Upstox key, secret, token, live quote, NSE and Yahoo data):
+
+```bash
+python check_setup.py            # shows [OK] / [FAIL] for each piece
+python check_setup.py --login    # once a day: log in to Upstox and save today's token
+```
+
+| Part | Data source | Needs Upstox login? |
+|---|---|---|
+| Backtest (`run_backtest.py`, app Backtest page) | Yahoo Finance | no |
+| Screener (`screener.py`) | NSE end-of-day files | no (yes for `--live`) |
+| App Live market page, notebooks | Upstox | yes, once a day |
+
 ## 2. Open the app
 
 ```bash
@@ -78,7 +91,12 @@ python screener.py                              # every NSE stock, default rules
 python screener.py --min-days 18                # "around" 20 days: range rule on 18 of 20 days
 python screener.py --min-range 40 --max-price 2000 --min-avg-volume 500000
 python screener.py --universe "Nifty 50" "Nifty Next 50"
+python screener.py --live                       # + today's live price / high-low / volume from Upstox
 ```
+
+The 20-day rule always uses **completed** trading days. `--live` (after `python check_setup.py --login`)
+adds Upstox's live price, today's high − low so far and today's volume for the candidate stocks, and
+checks the ₹2,500 price rule on the live price.
 
 It prints the list and writes `reports/Screener_<date>.xlsx`: **Passed**, **Near misses** (missed the
 range rule by 1–3 days), **Daily High-Low** (every day's range, green above ₹30 / red below),
@@ -105,6 +123,7 @@ range rule by 1–3 days), **Daily High-Low** (every day's range, green above �
 app.py                     Streamlit app (Backtest + Live market pages)
 run_backtest.py            command-line backtest → Excel
 screener.py                daily-range / price / volume stock screener → Excel
+check_setup.py             checks .env, Upstox key/secret/token, live quotes, NSE + Yahoo
 trading_agent/
   strategies.py            DMA + CAR signals (same rules as hello.ipynb)
   engine.py                portfolio simulator (chunks, whole shares, charges)
